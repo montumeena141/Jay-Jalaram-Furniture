@@ -1,5 +1,14 @@
 node_modules/
 .env
+.env.*
+test/
+tests/
+*.test.*
+*fixture*
+scripts/smoke-browser.mjs
+*.db
+*.db-*
+.vercel/
 data/
 *.sqlite*
 coverage/
