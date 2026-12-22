@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { isIP } from 'node:net';
-import { renderOptions } from './lib/hosting.mjs';
+import { renderOptions, failureHint } from './lib/hosting.mjs';
+import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -76,17 +77,23 @@ async function payload(req) {
     return data;
   } catch { throw problem(400,'Invalid request.'); }
 }
-export async function createApp({file='data/business.sqlite',databaseUrl,authToken,store:providedStore,origin='http://localhost:3000',owner,production=false,render=false}={}) {
+export async function createApp({file='data/business.sqlite',databaseUrl,authToken,store:providedStore,origin='http://localhost:3000',owner,production=false,render=false,stage=()=>{}}={}) {
   if (render && !providedStore && (!databaseUrl || !authToken)) throw Error('Remote database required');
-  const store = providedStore ?? await open({file,url:databaseUrl,authToken});
+  const store = providedStore ?? await open({file,url:databaseUrl,authToken,stage});
   const {get,all,run,tx,business,audit,find,save,issue,revision,accept} = store;
   try {
+    stage('Owner lookup failed. Check database read permissions and schema.');
     if (owner && !await get('SELECT id FROM users LIMIT 1')) {
+      stage('Check OWNER_USERNAME (3-40 ASCII letters, digits, dot, dash or underscore) and OWNER_PASSWORD (12-128 characters).');
       credentials(owner.username,owner.password);
+      stage('Owner creation failed. Check database write access and schema.');
       await run("INSERT INTO users(username,password,role) SELECT ?,?,'owner' WHERE NOT EXISTS (SELECT 1 FROM users)",owner.username.toLowerCase(),passwordHash(owner.password));
     }
-    if (render && !await get("SELECT id FROM users WHERE role='owner' AND enabled=1 LIMIT 1"))
+    stage('Enabled owner lookup failed. Check database read permissions.');
+    if (render && !await get("SELECT id FROM users WHERE role='owner' AND enabled=1 LIMIT 1")) {
+      stage('Enabled owner required. Set both owner variables for an empty database or recover the existing owner.');
       throw Error('An enabled owner is required');
+    }
   } catch(error) {
     if (!providedStore) store.close();
     throw error;
@@ -451,11 +458,16 @@ export async function createApp({file='data/business.sqlite',databaseUrl,authTok
   };
   return {server:createServer(handle),handle,store};
 }
-async function start() {
+async function start(stage) {
   if (process.argv.includes('--render') || process.env.RENDER==='true') {
-    const config=renderOptions(process.env);
-    const {server}=await createApp(config);
-    server.listen(config.port,config.host,()=>console.log('Web service listening'));
+    const config=renderOptions(process.env,stage);
+    const {server,store}=await createApp(config);
+    stage('Listener failed. Check Render PORT and port availability.');
+    try {
+      server.listen(config.port,config.host);
+      await once(server,'listening');
+    } catch(error) { store.close(); throw error; }
+    console.log('Web service listening');
     return;
   }
   const port=Number(process.env.PORT??3000), host=process.env.HOST??'127.0.0.1';
@@ -465,12 +477,13 @@ async function start() {
   const owner=process.env.OWNER_USERNAME&&process.env.OWNER_PASSWORD?{username:process.env.OWNER_USERNAME,password:process.env.OWNER_PASSWORD}:undefined;
   const {server,store}=await createApp({file:process.env.DATABASE_FILE,origin,owner,production});
   if (!await store.get('SELECT id FROM users LIMIT 1')) console.log('Set OWNER_USERNAME and OWNER_PASSWORD in .env and restart to create the first owner.');
-  server.listen(port,host,()=>console.log('Jay Jalaram Furniture is available at '+origin));
+  server.listen(port,host,()=>console.log('Web service listening'));
 }
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href===import.meta.url) {
-  try { await start(); }
-  catch {
-    console.error('Startup failed. Check PORT, PUBLIC_ORIGIN, database connectivity and owner configuration.');
+  let diagnostic='Check local configuration and storage.';
+  try { await start(message=>{ diagnostic=message; }); }
+  catch (error) {
+    console.error('Startup failed. '+diagnostic+failureHint(error));
     process.exitCode=1;
   }
 }
