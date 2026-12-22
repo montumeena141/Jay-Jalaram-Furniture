@@ -1,0 +1,13 @@
+services:
+  furniture:
+    build: .
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      PUBLIC_ORIGIN: http://localhost:3000
+      OWNER_USERNAME: ${OWNER_USERNAME:-}
+      OWNER_PASSWORD: ${OWNER_PASSWORD:-}
+    volumes:
+      - business-data:/app/data
+volumes:
+  business-data:
